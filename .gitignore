@@ -1,2 +1,6 @@
 uploads/
 *.db
+.buildenv/
+build/
+dist/
+*.spec
