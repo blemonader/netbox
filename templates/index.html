@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>NetBox - 文件中转站</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #f3f5f9;
+            margin: 0;
+            padding: 40px 15px;
+        }
+
+        .container {
+            max-width: 520px;
+            margin: auto;
+            background: white;
+            padding: 30px;
+            border-radius: 15px;
+            box-shadow: 0 5px 25px rgba(0, 0, 0, 0.08);
+        }
+
+        h1 {
+            text-align: center;
+            color: #2563eb;
+        }
+
+        .subtitle {
+            text-align: center;
+            color: #777;
+            margin-bottom: 30px;
+        }
+
+        input[type="file"] {
+            width: 100%;
+            margin: 20px 0;
+        }
+
+        button {
+            width: 100%;
+            padding: 13px;
+            border: none;
+            border-radius: 8px;
+            background: #2563eb;
+            color: white;
+            font-size: 16px;
+            cursor: pointer;
+        }
+
+        button:hover {
+            background: #1d4ed8;
+        }
+
+        .message {
+            padding: 12px;
+            margin-top: 20px;
+            border-radius: 8px;
+            overflow-wrap: anywhere;
+        }
+
+        .success {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        .error {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+        .access-box {
+            margin: 20px 0 25px;
+            padding: 15px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            text-align: center;
+        }
+
+        .qr-code svg {
+            width: 180px;
+            height: 180px;
+        }
+
+        .access-url {
+            font-size: 13px;
+            color: #475569;
+            overflow-wrap: anywhere;
+        }
+        .nav {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            margin-bottom: 20px;
+        }
+
+        .nav a {
+            padding: 8px 16px;
+            border-radius: 8px;
+            background: #eef2ff;
+            color: #1d4ed8;
+            text-decoration: none;
+            font-size: 14px;
+        }
+
+        .nav a:hover {
+            background: #dbeafe;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="container">
+
+        <h1>NetBox</h1>
+
+        <nav class="nav">
+            <a href="/">上传文件</a>
+            <a href="/files">文件列表</a>
+        </nav>
+
+        <p class="subtitle">
+            个人局域网文件中转站
+        </p>
+
+        <div class="access-box">
+            <p>手机扫码访问（需与电脑在同一 Wi-Fi）：</p>
+            <div class="qr-code">{{ qr_svg|safe }}</div>
+            <p class="access-url">
+                <a href="{{ access_url }}">{{ access_url }}</a>
+            </p>
+        </div>
+
+        <form action="/upload" method="POST"
+              enctype="multipart/form-data">
+
+            <label for="file">
+                选择需要上传的文件：
+            </label>
+
+            <input
+                type="file"
+                id="file"
+                name="file"
+                required
+            >
+
+            <button type="submit">
+                上传文件
+            </button>
+
+        </form>
+
+        {% if success %}
+        <div class="message success">
+            {{ success }}
+            <br>
+            <small>服务器保存名称：{{ saved_name }}</small>
+        </div>
+        {% endif %}
+
+        {% if error %}
+        <div class="message error">
+            {{ error }}
+        </div>
+        {% endif %}
+
+    </div>
+
+</body>
+</html>
