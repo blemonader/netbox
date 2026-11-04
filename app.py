@@ -5,11 +5,12 @@ from uuid import uuid4
 import hashlib
 import io
 import json
+import os
 import socket
 import sqlite3
+import sys
 import threading
 import time
-import os
 
 import qrcode
 import qrcode.image.svg
@@ -24,7 +25,33 @@ from flask import (
 from werkzeug.utils import secure_filename
 
 
-BASE_DIR = Path(__file__).resolve().parent
+# ---------- 路径处理（兼容 PyInstaller） ----------
+
+def resource_path(relative_path):
+    """只读资源（templates 等）的绝对路径。
+
+    - 开发环境：项目目录；
+    - PyInstaller 打包后：临时解压目录 sys._MEIPASS。
+    """
+    if getattr(sys, "frozen", False):
+        base_path = Path(sys._MEIPASS)
+    else:
+        base_path = Path(__file__).resolve().parent
+    return str(base_path / relative_path)
+
+
+def get_base_dir():
+    """可写数据（uploads、数据库）的根目录。
+
+    - 开发环境：app.py 所在目录；
+    - 打包后：exe 所在目录，保证上传文件与数据库持久化。
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+BASE_DIR = get_base_dir()
 UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -38,7 +65,10 @@ DISCOVERY_PORT = 50505
 DISCOVERY_REQUEST = "NETBOX_DISCOVER_V1"
 DISCOVERY_REPLY = "NETBOX_REPLY_V1"
 
-app = Flask(__name__)
+app = Flask(
+    __name__,
+    template_folder=resource_path("templates"),
+)
 
 
 # ---------- SQLite ----------
@@ -760,7 +790,21 @@ def api_discover():
         return jsonify({"ok": False, "error": str(exc)}), 500
 
 
+# ---------- 启动 ----------
+
 if __name__ == "__main__":
+    # PyInstaller 打包后，确保线程模式正常运行
+    try:
+        import multiprocessing
+        multiprocessing.freeze_support()
+    except ImportError:
+        pass
+
     listener = threading.Thread(target=discovery_listener, daemon=True)
     listener.start()
+
+    print(f"NetBox 启动中：http://127.0.0.1:{PORT}/")
+    print(f"数据目录：{BASE_DIR}")
+    print(f"模板目录：{resource_path('templates')}")
+
     app.run(host="0.0.0.0", port=PORT, debug=False)
