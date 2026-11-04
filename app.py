@@ -1,3 +1,4 @@
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -5,6 +6,7 @@ import hashlib
 import io
 import json
 import socket
+import sqlite3
 import threading
 import time
 
@@ -28,12 +30,173 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 META_FILE = UPLOAD_DIR / ".meta.json"
 META_LOCK = threading.Lock()
 
+DB_FILE = BASE_DIR / "netbox.db"
+
 PORT = 5000
 DISCOVERY_PORT = 50505
 DISCOVERY_REQUEST = "NETBOX_DISCOVER_V1"
 DISCOVERY_REPLY = "NETBOX_REPLY_V1"
 
 app = Flask(__name__)
+
+
+# ---------- SQLite ----------
+
+def db_connect():
+    conn = sqlite3.connect(DB_FILE, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    with closing(db_connect()) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS uploads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                saved_name TEXT NOT NULL UNIQUE,
+                original_name TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                upload_speed_mbps REAL,
+                uploaded_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS diagnostics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                action TEXT NOT NULL,
+                host TEXT NOT NULL,
+                port INTEGER,
+                success INTEGER NOT NULL,
+                result_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+
+
+init_db()
+
+
+def record_upload(saved_name, original_name, size_bytes, sha256, speed_mbps):
+    with closing(db_connect()) as conn:
+        conn.execute(
+            """
+            INSERT INTO uploads
+                (saved_name, original_name, size_bytes, sha256, upload_speed_mbps, uploaded_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                saved_name,
+                original_name,
+                size_bytes,
+                sha256,
+                speed_mbps,
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            ),
+        )
+        conn.commit()
+
+
+def record_diagnostic(action, host, port, result):
+    with closing(db_connect()) as conn:
+        conn.execute(
+            """
+            INSERT INTO diagnostics
+                (action, host, port, success, result_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                action,
+                host,
+                port,
+                1 if result.get("success") else 0,
+                json.dumps(result, ensure_ascii=False),
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            ),
+        )
+        conn.commit()
+
+
+def load_upload_records_map():
+    records = {}
+    with closing(db_connect()) as conn:
+        rows = conn.execute(
+            "SELECT saved_name, sha256, upload_speed_mbps FROM uploads"
+        ).fetchall()
+    for row in rows:
+        records[row["saved_name"]] = {
+            "sha256": row["sha256"],
+            "upload_speed_mbps": row["upload_speed_mbps"],
+        }
+    return records
+
+
+def load_upload_history(limit=50):
+    with closing(db_connect()) as conn:
+        rows = conn.execute(
+            """
+            SELECT saved_name, original_name, size_bytes, sha256,
+                   upload_speed_mbps, uploaded_at
+            FROM uploads
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+    items = []
+    for row in rows:
+        speed = row["upload_speed_mbps"]
+        items.append({
+            "saved_name": row["saved_name"],
+            "original_name": row["original_name"],
+            "size": human_size(row["size_bytes"]),
+            "sha256_short": f"{row['sha256'][:16]}…",
+            "speed_text": f"{speed:.2f} MB/s" if speed is not None else "—",
+            "uploaded_at": row["uploaded_at"],
+        })
+    return items
+
+
+def load_diagnostic_history(limit=50):
+    with closing(db_connect()) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, action, host, port, success, result_json, created_at
+            FROM diagnostics
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+    items = []
+    for row in rows:
+        try:
+            payload = json.loads(row["result_json"])
+        except json.JSONDecodeError:
+            payload = {}
+
+        elapsed = payload.get("elapsed_ms")
+        if elapsed is None and payload.get("avg_ms") is not None:
+            elapsed = payload.get("avg_ms")
+
+        items.append({
+            "id": row["id"],
+            "action": row["action"],
+            "host": row["host"],
+            "port": row["port"] if row["port"] is not None else "—",
+            "success": bool(row["success"]),
+            "message": payload.get("message", ""),
+            "elapsed_ms": elapsed,
+            "created_at": row["created_at"],
+        })
+    return items
 
 
 # ---------- 通用工具 ----------
@@ -114,6 +277,7 @@ def save_with_hash(file_stream, dest, chunk_size=1024 * 1024):
 
 def list_uploaded_files():
     meta = load_meta()
+    db_records = load_upload_records_map()
     items = []
     for path in UPLOAD_DIR.iterdir():
         if not path.is_file() or path.name.startswith("."):
@@ -121,8 +285,10 @@ def list_uploaded_files():
 
         stat = path.stat()
         display_name = path.name.split("_", 1)[-1] if "_" in path.name else path.name
-        record = meta.get(path.name, {})
-        sha = record.get("sha256", "")
+
+        # 优先数据库，老文件回退 meta
+        record = db_records.get(path.name) or meta.get(path.name, {})
+        sha = record.get("sha256", "") or ""
         speed = record.get("upload_speed_mbps")
 
         items.append({
@@ -140,7 +306,7 @@ def list_uploaded_files():
 
     items.sort(key=lambda item: item["mtime_ts"], reverse=True)
 
-    speeds = [item["upload_speed_mbps"] for item in items if item["upload_speed_mbps"] is not None]
+    speeds = [i["upload_speed_mbps"] for i in items if i["upload_speed_mbps"] is not None]
     max_speed = max(speeds) if speeds else 0.0
     for item in items:
         speed = item["upload_speed_mbps"]
@@ -204,6 +370,14 @@ def upload():
         total_bytes += size
 
         speed_mbps = (size / (1024 * 1024)) / elapsed if elapsed > 0 else 0.0
+
+        record_upload(
+            saved_name=saved_name,
+            original_name=original_name,
+            size_bytes=size,
+            sha256=digest,
+            speed_mbps=round(speed_mbps, 2),
+        )
 
         with META_LOCK:
             meta = load_meta()
@@ -288,10 +462,19 @@ def api_verify(name):
 
     current = sha256_of_file(target)
 
-    with META_LOCK:
-        record = load_meta().get(name)
+    with closing(db_connect()) as conn:
+        row = conn.execute(
+            "SELECT sha256 FROM uploads WHERE saved_name = ?", (name,)
+        ).fetchone()
 
-    if not record:
+    recorded = row["sha256"] if row else None
+
+    if recorded is None:
+        with META_LOCK:
+            meta = load_meta()
+        recorded = meta.get(name, {}).get("sha256")
+
+    if not recorded:
         return jsonify({
             "ok": True,
             "name": name,
@@ -301,7 +484,6 @@ def api_verify(name):
             "message": "该文件没有上传时的哈希记录",
         })
 
-    recorded = record.get("sha256")
     match = (recorded == current)
 
     return jsonify({
@@ -312,6 +494,15 @@ def api_verify(name):
         "match": match,
         "message": "哈希一致，文件完整" if match else "哈希不一致，文件可能被修改",
     })
+
+
+@app.route("/history")
+def history():
+    return render_template(
+        "history.html",
+        uploads=load_upload_history(),
+        diagnostics=load_diagnostic_history(),
+    )
 
 
 # ---------- 网络诊断 ----------
@@ -448,7 +639,9 @@ def api_diagnose():
         return jsonify({"ok": False, "error": "请输入目标地址或域名"}), 400
 
     if action == "dns":
-        return jsonify(diagnose_dns(host))
+        result = diagnose_dns(host)
+        record_diagnostic(action, host, None, result)
+        return jsonify(result)
 
     try:
         port = int(port_raw)
@@ -459,10 +652,14 @@ def api_diagnose():
         return jsonify({"ok": False, "error": "端口范围是 1-65535"}), 400
 
     if action == "port":
-        return jsonify(diagnose_port(host, port))
+        result = diagnose_port(host, port)
+        record_diagnostic(action, host, port, result)
+        return jsonify(result)
 
     if action == "latency":
-        return jsonify(diagnose_latency(host, port))
+        result = diagnose_latency(host, port)
+        record_diagnostic(action, host, port, result)
+        return jsonify(result)
 
     return jsonify({"ok": False, "error": "未知操作"}), 400
 
