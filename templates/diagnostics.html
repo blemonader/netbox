@@ -65,6 +65,12 @@
             color: #334155;
         }
 
+        .hint {
+            color: #64748b;
+            font-size: 13px;
+            margin: 6px 0 14px;
+        }
+
         .info-row {
             display: flex;
             justify-content: space-between;
@@ -138,6 +144,30 @@
             white-space: pre-wrap;
             overflow-wrap: anywhere;
         }
+
+        .device-list {
+            margin-top: 14px;
+            font-size: 14px;
+        }
+
+        .device-list ul {
+            padding-left: 20px;
+            margin: 8px 0 0;
+        }
+
+        .device-list li {
+            padding: 4px 0;
+            overflow-wrap: anywhere;
+        }
+
+        .device-list a {
+            color: #2563eb;
+            text-decoration: none;
+        }
+
+        .device-list a:hover {
+            text-decoration: underline;
+        }
     </style>
 </head>
 
@@ -189,6 +219,16 @@
             </div>
 
             <pre id="result" class="result">等待操作...</pre>
+        </div>
+
+        <div class="card">
+            <h2>局域网 NetBox 设备发现</h2>
+            <p class="hint">
+                通过 UDP 广播扫描同一局域网中正在运行的 NetBox 实例。
+                扫描在电脑端执行，约需 2-3 秒。单机扫描通常会发现自己。
+            </p>
+            <button onclick="scanDevices()">扫描局域网 NetBox 设备</button>
+            <div id="device-list" class="device-list"></div>
         </div>
 
     </div>
@@ -252,6 +292,34 @@
                 result.textContent = '请求失败：' + err;
             } finally {
                 setButtonsDisabled(false);
+            }
+        }
+
+        async function scanDevices() {
+            const box = document.getElementById('device-list');
+            box.innerHTML = '<p>扫描中，请稍候...</p>';
+
+            try {
+                const resp = await fetch('/api/discover');
+                const data = await resp.json();
+
+                if (!data.ok) {
+                    box.innerHTML = '<p>扫描失败：' + (data.error || '未知错误') + '</p>';
+                    return;
+                }
+
+                if (!data.devices || data.devices.length === 0) {
+                    box.innerHTML = '<p>没有发现 NetBox 设备。请确认防火墙允许 UDP 50505 入站。</p>';
+                    return;
+                }
+
+                const items = data.devices.map(d =>
+                    `<li><a href="${d.url}" target="_blank">${d.hostname}</a>（${d.ip}:${d.port}）</li>`
+                ).join('');
+
+                box.innerHTML = `<p>发现 ${data.count} 台：</p><ul>${items}</ul>`;
+            } catch (err) {
+                box.innerHTML = '<p>请求失败：' + err + '</p>';
             }
         }
     </script>

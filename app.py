@@ -3,6 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 import io
 import socket
+import threading
 import time
 
 import qrcode
@@ -23,13 +24,16 @@ UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 PORT = 5000
+DISCOVERY_PORT = 50505
+DISCOVERY_REQUEST = "NETBOX_DISCOVER_V1"
+DISCOVERY_REPLY = "NETBOX_REPLY_V1"
+
 app = Flask(__name__)
 
 
 # ---------- 通用工具 ----------
 
 def get_lan_ip():
-    """自动获取本机局域网 IP。"""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.connect(("8.8.8.8", 80))
@@ -302,9 +306,104 @@ def api_diagnose():
     return jsonify({"ok": False, "error": "未知操作"}), 400
 
 
+# ---------- UDP 局域网设备发现 ----------
+
+def discovery_listener():
+    """后台 UDP 监听：响应 NETBOX_DISCOVER_V1 广播。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("0.0.0.0", DISCOVERY_PORT))
+    except OSError as exc:
+        print(f"[discovery] UDP 监听失败：{exc}")
+        return
+
+    print(f"[discovery] UDP 发现监听已启动，端口 {DISCOVERY_PORT}")
+
+    while True:
+        try:
+            data, addr = sock.recvfrom(2048)
+        except OSError:
+            break
+
+        text = data.decode("utf-8", errors="ignore").strip()
+        if text != DISCOVERY_REQUEST:
+            continue
+
+        reply = "|".join([
+            DISCOVERY_REPLY,
+            socket.gethostname(),
+            get_lan_ip(),
+            str(PORT),
+        ])
+
+        try:
+            sock.sendto(reply.encode("utf-8"), addr)
+        except OSError:
+            pass
+
+
+def scan_netbox_devices(timeout=2.5):
+    """UDP 广播扫描局域网中的 NetBox 实例。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.settimeout(0.4)
+    sock.bind(("", 0))
+
+    targets = {"255.255.255.255"}
+    lan_ip = get_lan_ip()
+    if lan_ip and not lan_ip.startswith("127."):
+        parts = lan_ip.split(".")
+        if len(parts) == 4:
+            targets.add(f"{parts[0]}.{parts[1]}.{parts[2]}.255")
+
+    payload = DISCOVERY_REQUEST.encode("utf-8")
+    for target in targets:
+        try:
+            sock.sendto(payload, (target, DISCOVERY_PORT))
+        except OSError:
+            pass
+
+    devices = {}
+    end = time.time() + timeout
+
+    while time.time() < end:
+        try:
+            data, addr = sock.recvfrom(2048)
+        except socket.timeout:
+            continue
+        except OSError:
+            break
+
+        text = data.decode("utf-8", errors="ignore").strip()
+        parts = text.split("|")
+        if len(parts) < 4 or parts[0] != DISCOVERY_REPLY:
+            continue
+
+        _, hostname, service_ip, service_port = parts[:4]
+        ip = addr[0]
+        devices[ip] = {
+            "ip": ip,
+            "hostname": hostname,
+            "service_ip": service_ip,
+            "port": service_port,
+            "url": f"http://{ip}:{service_port}/",
+        }
+
+    sock.close()
+    return list(devices.values())
+
+
+@app.route("/api/discover")
+def api_discover():
+    try:
+        devices = scan_netbox_devices()
+        return jsonify({"ok": True, "devices": devices, "count": len(devices)})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 if __name__ == "__main__":
-    app.run(
-        host="0.0.0.0",
-        port=PORT,
-        debug=False,
-    )
+    listener = threading.Thread(target=discovery_listener, daemon=True)
+    listener.start()
+    app.run(host="0.0.0.0", port=PORT, debug=False)
