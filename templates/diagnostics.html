@@ -145,6 +145,15 @@
             overflow-wrap: anywhere;
         }
 
+        #chart-box {
+            margin-top: 12px;
+        }
+
+        #chart-box svg {
+            display: block;
+            margin: 0 auto;
+        }
+
         .device-list {
             margin-top: 14px;
             font-size: 14px;
@@ -219,6 +228,7 @@
             </div>
 
             <pre id="result" class="result">等待操作...</pre>
+            <div id="chart-box"></div>
         </div>
 
         <div class="card">
@@ -238,6 +248,12 @@
             document.querySelectorAll('button').forEach(btn => {
                 btn.disabled = disabled;
             });
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
         }
 
         function formatResult(data) {
@@ -267,10 +283,52 @@
             return lines.join('\n');
         }
 
+        function renderLatencyChart(samples) {
+            if (!samples || samples.length === 0) return '';
+
+            const valid = samples.filter(s => s !== null);
+            const maxVal = valid.length ? Math.max(...valid) : 1;
+            const barWidth = 56;
+            const gap = 24;
+            const chartHeight = 160;
+            const topPad = 24;
+            const labelH = 22;
+            const totalWidth = samples.length * (barWidth + gap) + gap;
+            const totalHeight = topPad + chartHeight + labelH + 10;
+
+            let svg = `<svg width="${totalWidth}" height="${totalHeight}" viewBox="0 0 ${totalWidth} ${totalHeight}" style="max-width:100%;height:auto;">`;
+
+            // 网格线
+            for (let i = 0; i <= 4; i++) {
+                const y = topPad + chartHeight - (chartHeight / 4) * i;
+                svg += `<line x1="${gap}" y1="${y}" x2="${totalWidth - gap}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>`;
+            }
+
+            samples.forEach((value, i) => {
+                const x = gap + i * (barWidth + gap);
+
+                if (value === null) {
+                    svg += `<rect x="${x}" y="${topPad + chartHeight - 8}" width="${barWidth}" height="8" fill="#ef4444" rx="2"/>`;
+                    svg += `<text x="${x + barWidth/2}" y="${topPad + chartHeight - 14}" text-anchor="middle" font-size="11" fill="#ef4444">失败</text>`;
+                } else {
+                    const h = Math.max(4, (value / maxVal) * chartHeight);
+                    const y = topPad + chartHeight - h;
+                    svg += `<rect x="${x}" y="${y}" width="${barWidth}" height="${h}" fill="#2563eb" rx="2"/>`;
+                    svg += `<text x="${x + barWidth/2}" y="${y - 6}" text-anchor="middle" font-size="11" fill="#1e3a8a">${value}</text>`;
+                }
+
+                svg += `<text x="${x + barWidth/2}" y="${topPad + chartHeight + 16}" text-anchor="middle" font-size="11" fill="#64748b">#${i + 1}</text>`;
+            });
+
+            svg += '</svg>';
+            return svg;
+        }
+
         async function runDiagnose(action) {
             const host = document.getElementById('host').value.trim();
             const port = document.getElementById('port').value.trim() || '80';
             const result = document.getElementById('result');
+            const chartBox = document.getElementById('chart-box');
 
             if (!host) {
                 result.textContent = '请先输入目标地址或域名。';
@@ -279,6 +337,7 @@
 
             setButtonsDisabled(true);
             result.textContent = '测试中，请稍候...';
+            chartBox.innerHTML = '';
 
             try {
                 const resp = await fetch('/api/diagnose', {
@@ -288,6 +347,10 @@
                 });
                 const data = await resp.json();
                 result.textContent = formatResult(data);
+
+                if (action === 'latency' && data.samples && data.samples.length > 0) {
+                    chartBox.innerHTML = renderLatencyChart(data.samples);
+                }
             } catch (err) {
                 result.textContent = '请求失败：' + err;
             } finally {
@@ -304,7 +367,7 @@
                 const data = await resp.json();
 
                 if (!data.ok) {
-                    box.innerHTML = '<p>扫描失败：' + (data.error || '未知错误') + '</p>';
+                    box.innerHTML = '<p>扫描失败：' + escapeHtml(data.error || '未知错误') + '</p>';
                     return;
                 }
 
@@ -314,12 +377,12 @@
                 }
 
                 const items = data.devices.map(d =>
-                    `<li><a href="${d.url}" target="_blank">${d.hostname}</a>（${d.ip}:${d.port}）</li>`
+                    `<li><a href="${d.url}" target="_blank">${escapeHtml(d.hostname)}</a>（${d.ip}:${d.port}）</li>`
                 ).join('');
 
                 box.innerHTML = `<p>发现 ${data.count} 台：</p><ul>${items}</ul>`;
             } catch (err) {
-                box.innerHTML = '<p>请求失败：' + err + '</p>';
+                box.innerHTML = '<p>请求失败：' + escapeHtml(String(err)) + '</p>';
             }
         }
     </script>

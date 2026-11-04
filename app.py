@@ -101,7 +101,6 @@ def sha256_of_file(path, chunk_size=1024 * 1024):
 
 
 def save_with_hash(file_stream, dest, chunk_size=1024 * 1024):
-    """边写盘边计算 SHA-256，避免大文件全读进内存。"""
     digest = hashlib.sha256()
     with open(dest, "wb") as out:
         while True:
@@ -130,14 +129,23 @@ def list_uploaded_files():
             "saved_name": path.name,
             "display_name": display_name,
             "size": human_size(stat.st_size),
+            "size_bytes": stat.st_size,
             "mtime": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
             "mtime_ts": stat.st_mtime,
             "sha256": sha,
             "sha256_short": f"{sha[:16]}…" if sha else "—",
+            "upload_speed_mbps": speed,
             "upload_speed_text": f"{speed:.2f} MB/s" if speed is not None else "—",
         })
 
     items.sort(key=lambda item: item["mtime_ts"], reverse=True)
+
+    speeds = [item["upload_speed_mbps"] for item in items if item["upload_speed_mbps"] is not None]
+    max_speed = max(speeds) if speeds else 0.0
+    for item in items:
+        speed = item["upload_speed_mbps"]
+        item["speed_percent"] = round(speed / max_speed * 100, 1) if speed and max_speed > 0 else 0
+
     return items
 
 
@@ -238,7 +246,15 @@ def upload():
 
 @app.route("/files")
 def files():
-    return render_template("files.html", files=list_uploaded_files())
+    items = list_uploaded_files()
+    speeds = [i["upload_speed_mbps"] for i in items if i["upload_speed_mbps"] is not None]
+    summary = {
+        "count": len(items),
+        "total_size": human_size(sum(i["size_bytes"] for i in items)),
+        "avg_speed": f"{sum(speeds)/len(speeds):.2f} MB/s" if speeds else "—",
+        "max_speed": f"{max(speeds):.2f} MB/s" if speeds else "—",
+    }
+    return render_template("files.html", files=items, summary=summary)
 
 
 @app.route("/download/<path:name>")
