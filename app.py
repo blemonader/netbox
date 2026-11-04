@@ -1,7 +1,9 @@
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
+import hashlib
 import io
+import json
 import socket
 import threading
 import time
@@ -22,6 +24,9 @@ from werkzeug.utils import secure_filename
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+META_FILE = UPLOAD_DIR / ".meta.json"
+META_LOCK = threading.Lock()
 
 PORT = 5000
 DISCOVERY_PORT = 50505
@@ -68,20 +73,68 @@ def human_size(num_bytes):
     return f"{size:.1f} TB"
 
 
+def load_meta():
+    if META_FILE.is_file():
+        try:
+            return json.loads(META_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+    return {}
+
+
+def save_meta(meta):
+    META_FILE.write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def sha256_of_file(path, chunk_size=1024 * 1024):
+    digest = hashlib.sha256()
+    with open(path, "rb") as fp:
+        while True:
+            chunk = fp.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def save_with_hash(file_stream, dest, chunk_size=1024 * 1024):
+    """边写盘边计算 SHA-256，避免大文件全读进内存。"""
+    digest = hashlib.sha256()
+    with open(dest, "wb") as out:
+        while True:
+            chunk = file_stream.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+            out.write(chunk)
+    return digest.hexdigest()
+
+
 def list_uploaded_files():
+    meta = load_meta()
     items = []
     for path in UPLOAD_DIR.iterdir():
-        if not path.is_file():
+        if not path.is_file() or path.name.startswith("."):
             continue
+
         stat = path.stat()
         display_name = path.name.split("_", 1)[-1] if "_" in path.name else path.name
+        record = meta.get(path.name, {})
+        sha = record.get("sha256", "")
+
         items.append({
             "saved_name": path.name,
             "display_name": display_name,
             "size": human_size(stat.st_size),
             "mtime": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
             "mtime_ts": stat.st_mtime,
+            "sha256": sha,
+            "sha256_short": f"{sha[:16]}…" if sha else "—",
         })
+
     items.sort(key=lambda item: item["mtime_ts"], reverse=True)
     return items
 
@@ -124,11 +177,23 @@ def upload():
     stem = secure_filename(Path(original_name).stem) or "file"
     saved_name = f"{uuid4().hex[:8]}_{stem}{suffix}"
 
-    file.save(UPLOAD_DIR / saved_name)
+    save_path = UPLOAD_DIR / saved_name
+    digest = save_with_hash(file.stream, save_path)
+
+    with META_LOCK:
+        meta = load_meta()
+        meta[saved_name] = {
+            "original_name": original_name,
+            "sha256": digest,
+            "size": save_path.stat().st_size,
+            "uploaded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        save_meta(meta)
 
     return render_index(
         success=f"文件上传成功：{original_name}",
         saved_name=saved_name,
+        sha256=digest,
     )
 
 
@@ -151,6 +216,47 @@ def download(name):
         abort(404)
 
     return send_from_directory(root, target.name, as_attachment=True)
+
+
+@app.route("/api/verify/<path:name>")
+def api_verify(name):
+    root = UPLOAD_DIR.resolve()
+    target = (UPLOAD_DIR / name).resolve()
+
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return jsonify({"ok": False, "error": "非法路径"}), 400
+
+    if not target.is_file():
+        return jsonify({"ok": False, "error": "文件不存在"}), 404
+
+    current = sha256_of_file(target)
+
+    with META_LOCK:
+        record = load_meta().get(name)
+
+    if not record:
+        return jsonify({
+            "ok": True,
+            "name": name,
+            "current": current,
+            "recorded": None,
+            "match": None,
+            "message": "该文件没有上传时的哈希记录",
+        })
+
+    recorded = record.get("sha256")
+    match = (recorded == current)
+
+    return jsonify({
+        "ok": True,
+        "name": name,
+        "current": current,
+        "recorded": recorded,
+        "match": match,
+        "message": "哈希一致，文件完整" if match else "哈希不一致，文件可能被修改",
+    })
 
 
 # ---------- 网络诊断 ----------
@@ -309,7 +415,6 @@ def api_diagnose():
 # ---------- UDP 局域网设备发现 ----------
 
 def discovery_listener():
-    """后台 UDP 监听：响应 NETBOX_DISCOVER_V1 广播。"""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
@@ -344,7 +449,6 @@ def discovery_listener():
 
 
 def scan_netbox_devices(timeout=2.5):
-    """UDP 广播扫描局域网中的 NetBox 实例。"""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     sock.settimeout(0.4)

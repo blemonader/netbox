@@ -16,7 +16,7 @@
         }
 
         .container {
-            max-width: 860px;
+            max-width: 1000px;
             margin: auto;
             background: white;
             padding: 30px;
@@ -35,6 +35,7 @@
             gap: 10px;
             justify-content: center;
             margin-bottom: 25px;
+            flex-wrap: wrap;
         }
 
         .nav a {
@@ -65,6 +66,7 @@
             padding: 10px 12px;
             border-bottom: 1px solid #e5e7eb;
             text-align: left;
+            vertical-align: top;
         }
 
         th {
@@ -78,6 +80,13 @@
             word-break: break-all;
         }
 
+        .sha {
+            font-family: Consolas, monospace;
+            font-size: 12px;
+            color: #475569;
+            word-break: break-all;
+        }
+
         .btn {
             display: inline-block;
             padding: 6px 12px;
@@ -87,10 +96,43 @@
             text-decoration: none;
             font-size: 13px;
             white-space: nowrap;
+            border: none;
+            cursor: pointer;
         }
 
         .btn:hover {
             background: #1d4ed8;
+        }
+
+        .btn.secondary {
+            background: #64748b;
+        }
+
+        .btn.secondary:hover {
+            background: #475569;
+        }
+
+        .btn:disabled {
+            background: #94a3b8;
+            cursor: not-allowed;
+        }
+
+        .verify-result {
+            display: block;
+            margin-top: 6px;
+            font-size: 12px;
+        }
+
+        .verify-result.good {
+            color: #166534;
+        }
+
+        .verify-result.bad {
+            color: #991b1b;
+        }
+
+        .verify-result.warn {
+            color: #92400e;
         }
 
         .empty {
@@ -120,6 +162,7 @@
                         <th>文件名</th>
                         <th>大小</th>
                         <th>上传时间</th>
+                        <th>SHA-256</th>
                         <th>操作</th>
                     </tr>
                 </thead>
@@ -129,16 +172,24 @@
                         <td class="name">{{ f.display_name }}</td>
                         <td>{{ f.size }}</td>
                         <td>{{ f.mtime }}</td>
+                        <td class="sha" title="{{ f.sha256 }}">
+                            {{ f.sha256_short }}
+                        </td>
                         <td>
                             <a class="btn"
                                href="{{ url_for('download', name=f.saved_name) }}">
                                 下载
                             </a>
+                            <button class="btn secondary"
+                                    onclick="verifyFile('{{ f.saved_name }}', this)">
+                                校验
+                            </button>
+                            <span class="verify-result"></span>
                         </td>
                     </tr>
                     {% else %}
                     <tr>
-                        <td colspan="4" class="empty">
+                        <td colspan="5" class="empty">
                             还没有上传文件
                         </td>
                     </tr>
@@ -148,6 +199,45 @@
         </div>
 
     </div>
+
+    <script>
+        async function verifyFile(name, btn) {
+            const cell = btn.parentElement.querySelector('.verify-result');
+            btn.disabled = true;
+            cell.textContent = '校验中…';
+            cell.className = 'verify-result';
+
+            try {
+                const resp = await fetch('/api/verify/' + encodeURIComponent(name));
+                const data = await resp.json();
+
+                if (!data.ok) {
+                    cell.textContent = '失败：' + (data.error || '未知错误');
+                    cell.className = 'verify-result bad';
+                    return;
+                }
+
+                if (data.match === true) {
+                    cell.textContent = '✅ 哈希一致';
+                    cell.className = 'verify-result good';
+                    cell.title = data.recorded;
+                } else if (data.match === false) {
+                    cell.textContent = '❌ 哈希不一致';
+                    cell.className = 'verify-result bad';
+                    cell.title = `记录：${data.recorded}\n当前：${data.current}`;
+                } else {
+                    cell.textContent = '⚠ 无上传记录';
+                    cell.className = 'verify-result warn';
+                    cell.title = `当前：${data.current}`;
+                }
+            } catch (err) {
+                cell.textContent = '请求失败';
+                cell.className = 'verify-result bad';
+            } finally {
+                btn.disabled = false;
+            }
+        }
+    </script>
 
 </body>
 </html>
