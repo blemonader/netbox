@@ -3,12 +3,14 @@ from pathlib import Path
 from uuid import uuid4
 import io
 import socket
+import time
 
 import qrcode
 import qrcode.image.svg
 from flask import (
     Flask,
     abort,
+    jsonify,
     render_template,
     request,
     send_from_directory,
@@ -24,8 +26,10 @@ PORT = 5000
 app = Flask(__name__)
 
 
+# ---------- 通用工具 ----------
+
 def get_lan_ip():
-    """自动获取本机局域网 IP，避免手动 ipconfig。"""
+    """自动获取本机局域网 IP。"""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.connect(("8.8.8.8", 80))
@@ -40,7 +44,6 @@ def get_lan_ip():
 
 
 def make_qr_svg(text):
-    """生成 SVG 二维码，直接嵌入网页，不依赖外部 CDN。"""
     image = qrcode.make(
         text,
         image_factory=qrcode.image.svg.SvgPathImage,
@@ -66,12 +69,8 @@ def list_uploaded_files():
     for path in UPLOAD_DIR.iterdir():
         if not path.is_file():
             continue
-
         stat = path.stat()
-
-        # 保存名形如 a1b2c3d4_report.pdf，展示时去掉随机前缀
         display_name = path.name.split("_", 1)[-1] if "_" in path.name else path.name
-
         items.append({
             "saved_name": path.name,
             "display_name": display_name,
@@ -79,7 +78,6 @@ def list_uploaded_files():
             "mtime": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
             "mtime_ts": stat.st_mtime,
         })
-
     items.sort(key=lambda item: item["mtime_ts"], reverse=True)
     return items
 
@@ -95,6 +93,8 @@ def render_index(**kwargs):
         **kwargs,
     )
 
+
+# ---------- 文件上传 / 列表 / 下载 ----------
 
 @app.route("/")
 def index():
@@ -138,7 +138,6 @@ def download(name):
     root = UPLOAD_DIR.resolve()
     target = (UPLOAD_DIR / name).resolve()
 
-    # 防止 ../ 路径穿越，只允许下载 uploads 目录内的文件
     try:
         target.relative_to(root)
     except ValueError:
@@ -148,6 +147,159 @@ def download(name):
         abort(404)
 
     return send_from_directory(root, target.name, as_attachment=True)
+
+
+# ---------- 网络诊断 ----------
+
+def get_local_info():
+    hostname = socket.gethostname()
+    addresses = []
+    try:
+        for info in socket.getaddrinfo(hostname, None):
+            addr = info[4][0]
+            if addr not in addresses:
+                addresses.append(addr)
+    except OSError:
+        pass
+
+    lan_ip = get_lan_ip()
+    return {
+        "hostname": hostname,
+        "lan_ip": lan_ip,
+        "addresses": addresses,
+        "access_url": f"http://{lan_ip}:{PORT}/",
+    }
+
+
+def diagnose_dns(host):
+    start = time.perf_counter()
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as exc:
+        return {
+            "ok": True,
+            "action": "dns",
+            "success": False,
+            "message": f"DNS 解析失败：{exc}",
+        }
+
+    elapsed = (time.perf_counter() - start) * 1000
+    addresses = sorted({info[4][0] for info in infos})
+    return {
+        "ok": True,
+        "action": "dns",
+        "success": True,
+        "addresses": addresses,
+        "elapsed_ms": round(elapsed, 2),
+        "message": f"{host} 解析到 {len(addresses)} 个地址",
+    }
+
+
+def diagnose_port(host, port, timeout=3):
+    start = time.perf_counter()
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            elapsed = (time.perf_counter() - start) * 1000
+            return {
+                "ok": True,
+                "action": "port",
+                "success": True,
+                "open": True,
+                "elapsed_ms": round(elapsed, 2),
+                "message": f"TCP {host}:{port} 可连接",
+            }
+    except socket.timeout:
+        return {
+            "ok": True,
+            "action": "port",
+            "success": True,
+            "open": False,
+            "message": f"TCP {host}:{port} 连接超时（{timeout} 秒）",
+        }
+    except ConnectionRefusedError:
+        return {
+            "ok": True,
+            "action": "port",
+            "success": True,
+            "open": False,
+            "message": f"TCP {host}:{port} 被拒绝，端口可能关闭",
+        }
+    except OSError as exc:
+        return {
+            "ok": True,
+            "action": "port",
+            "success": True,
+            "open": False,
+            "message": f"连接失败：{exc}",
+        }
+
+
+def diagnose_latency(host, port, attempts=3, timeout=2):
+    samples = []
+    for _ in range(attempts):
+        start = time.perf_counter()
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                samples.append(round((time.perf_counter() - start) * 1000, 2))
+        except OSError:
+            samples.append(None)
+
+    valid = [s for s in samples if s is not None]
+    if not valid:
+        return {
+            "ok": True,
+            "action": "latency",
+            "success": False,
+            "samples": samples,
+            "message": f"无法连接 {host}:{port}，延迟测试失败",
+        }
+
+    return {
+        "ok": True,
+        "action": "latency",
+        "success": True,
+        "samples": samples,
+        "min_ms": min(valid),
+        "max_ms": max(valid),
+        "avg_ms": round(sum(valid) / len(valid), 2),
+        "loss_percent": round((attempts - len(valid)) / attempts * 100, 1),
+        "message": f"TCP {host}:{port} 延迟测试完成",
+    }
+
+
+@app.route("/diagnostics")
+def diagnostics():
+    return render_template("diagnostics.html", local=get_local_info())
+
+
+@app.route("/api/diagnose", methods=["POST"])
+def api_diagnose():
+    payload = request.get_json(silent=True) or {}
+    action = payload.get("action", "")
+    host = str(payload.get("host", "")).strip()
+    port_raw = payload.get("port", 80)
+
+    if not host:
+        return jsonify({"ok": False, "error": "请输入目标地址或域名"}), 400
+
+    if action == "dns":
+        return jsonify(diagnose_dns(host))
+
+    try:
+        port = int(port_raw)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "端口必须是整数"}), 400
+
+    if not 1 <= port <= 65535:
+        return jsonify({"ok": False, "error": "端口范围是 1-65535"}), 400
+
+    if action == "port":
+        return jsonify(diagnose_port(host, port))
+
+    if action == "latency":
+        return jsonify(diagnose_latency(host, port))
+
+    return jsonify({"ok": False, "error": "未知操作"}), 400
 
 
 if __name__ == "__main__":

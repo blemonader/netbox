@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>NetBox - 网络诊断</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #f3f5f9;
+            margin: 0;
+            padding: 40px 15px;
+        }
+
+        .container {
+            max-width: 860px;
+            margin: auto;
+            background: white;
+            padding: 30px;
+            border-radius: 15px;
+            box-shadow: 0 5px 25px rgba(0, 0, 0, 0.08);
+        }
+
+        h1 {
+            text-align: center;
+            color: #2563eb;
+            margin-top: 0;
+        }
+
+        .nav {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            margin-bottom: 25px;
+            flex-wrap: wrap;
+        }
+
+        .nav a {
+            padding: 8px 16px;
+            border-radius: 8px;
+            background: #eef2ff;
+            color: #1d4ed8;
+            text-decoration: none;
+            font-size: 14px;
+        }
+
+        .nav a:hover {
+            background: #dbeafe;
+        }
+
+        .card {
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 18px;
+            margin-bottom: 20px;
+            background: #f8fafc;
+        }
+
+        .card h2 {
+            margin-top: 0;
+            font-size: 18px;
+            color: #334155;
+        }
+
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            gap: 15px;
+            padding: 6px 0;
+            font-size: 14px;
+            border-bottom: 1px dashed #e2e8f0;
+            overflow-wrap: anywhere;
+        }
+
+        .info-row:last-child {
+            border-bottom: none;
+        }
+
+        .info-row span:first-child {
+            color: #64748b;
+            white-space: nowrap;
+        }
+
+        label {
+            display: block;
+            margin: 12px 0 6px;
+            color: #475569;
+            font-size: 14px;
+        }
+
+        input {
+            width: 100%;
+            box-sizing: border-box;
+            padding: 10px 12px;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            font-size: 14px;
+        }
+
+        .button-row {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-top: 18px;
+        }
+
+        button {
+            flex: 1 1 140px;
+            padding: 10px 14px;
+            border: none;
+            border-radius: 8px;
+            background: #2563eb;
+            color: white;
+            font-size: 14px;
+            cursor: pointer;
+        }
+
+        button:hover {
+            background: #1d4ed8;
+        }
+
+        button:disabled {
+            background: #94a3b8;
+            cursor: not-allowed;
+        }
+
+        pre.result {
+            min-height: 90px;
+            margin-top: 18px;
+            padding: 14px;
+            background: #0f172a;
+            color: #e2e8f0;
+            border-radius: 8px;
+            font-size: 13px;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="container">
+
+        <h1>NetBox 网络诊断</h1>
+
+        <nav class="nav">
+            <a href="/">上传文件</a>
+            <a href="/files">文件列表</a>
+            <a href="/diagnostics">网络诊断</a>
+        </nav>
+
+        <div class="card">
+            <h2>本机信息</h2>
+            <div class="info-row">
+                <span>主机名</span>
+                <span>{{ local.hostname }}</span>
+            </div>
+            <div class="info-row">
+                <span>局域网 IP</span>
+                <span>{{ local.lan_ip }}</span>
+            </div>
+            <div class="info-row">
+                <span>NetBox 地址</span>
+                <span>{{ local.access_url }}</span>
+            </div>
+            <div class="info-row">
+                <span>本机地址</span>
+                <span>{{ local.addresses|join(", ") }}</span>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>诊断目标</h2>
+
+            <label for="host">目标地址或域名</label>
+            <input id="host" placeholder="例如 192.168.1.1 或 www.baidu.com">
+
+            <label for="port">TCP 端口（DNS 查询不需要）</label>
+            <input id="port" type="number" min="1" max="65535" value="80">
+
+            <div class="button-row">
+                <button onclick="runDiagnose('dns')">DNS 查询</button>
+                <button onclick="runDiagnose('port')">TCP 端口测试</button>
+                <button onclick="runDiagnose('latency')">延迟测试</button>
+            </div>
+
+            <pre id="result" class="result">等待操作...</pre>
+        </div>
+
+    </div>
+
+    <script>
+        function setButtonsDisabled(disabled) {
+            document.querySelectorAll('button').forEach(btn => {
+                btn.disabled = disabled;
+            });
+        }
+
+        function formatResult(data) {
+            const lines = [];
+            lines.push(`操作：${data.action || '-'}`);
+            lines.push(`结果：${data.success ? '成功' : '失败'}`);
+            if (data.message) lines.push(`说明：${data.message}`);
+
+            if (data.addresses) {
+                lines.push('解析地址：');
+                data.addresses.forEach(addr => lines.push(`  - ${addr}`));
+            }
+            if (data.elapsed_ms !== undefined) {
+                lines.push(`耗时：${data.elapsed_ms} ms`);
+            }
+            if (data.open !== undefined) {
+                lines.push(`端口状态：${data.open ? '开放' : '关闭/不可达'}`);
+            }
+            if (data.samples) {
+                lines.push(`采样：${data.samples.map(s => s === null ? '失败' : s + ' ms').join(' / ')}`);
+                if (data.avg_ms !== undefined) {
+                    lines.push(`最小 / 平均 / 最大：${data.min_ms} / ${data.avg_ms} / ${data.max_ms} ms`);
+                    lines.push(`失败率：${data.loss_percent}%`);
+                }
+            }
+            if (data.error) lines.push(`错误：${data.error}`);
+            return lines.join('\n');
+        }
+
+        async function runDiagnose(action) {
+            const host = document.getElementById('host').value.trim();
+            const port = document.getElementById('port').value.trim() || '80';
+            const result = document.getElementById('result');
+
+            if (!host) {
+                result.textContent = '请先输入目标地址或域名。';
+                return;
+            }
+
+            setButtonsDisabled(true);
+            result.textContent = '测试中，请稍候...';
+
+            try {
+                const resp = await fetch('/api/diagnose', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({action, host, port})
+                });
+                const data = await resp.json();
+                result.textContent = formatResult(data);
+            } catch (err) {
+                result.textContent = '请求失败：' + err;
+            } finally {
+                setButtonsDisabled(false);
+            }
+        }
+    </script>
+
+</body>
+</html>
