@@ -9,6 +9,7 @@ import socket
 import sqlite3
 import threading
 import time
+import os
 
 import qrcode
 import qrcode.image.svg
@@ -32,7 +33,7 @@ META_LOCK = threading.Lock()
 
 DB_FILE = BASE_DIR / "netbox.db"
 
-PORT = 5000
+PORT = int(os.environ.get("NETBOX_PORT", 5000))
 DISCOVERY_PORT = 50505
 DISCOVERY_REQUEST = "NETBOX_DISCOVER_V1"
 DISCOVERY_REPLY = "NETBOX_REPLY_V1"
