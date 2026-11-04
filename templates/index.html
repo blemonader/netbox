@@ -16,7 +16,7 @@
         }
 
         .container {
-            max-width: 520px;
+            max-width: 620px;
             margin: auto;
             background: white;
             padding: 30px;
@@ -27,6 +27,7 @@
         h1 {
             text-align: center;
             color: #2563eb;
+            margin-top: 0;
         }
 
         .subtitle {
@@ -96,31 +97,82 @@
             background: #1d4ed8;
         }
 
-        .message {
-            padding: 12px;
-            margin-top: 20px;
-            border-radius: 8px;
-            overflow-wrap: anywhere;
-            font-size: 14px;
+        button:disabled {
+            background: #94a3b8;
+            cursor: not-allowed;
         }
 
-        .success {
+        .progress-wrap {
+            display: none;
+            margin-top: 20px;
+        }
+
+        .progress-track {
+            height: 12px;
+            background: #e2e8f0;
+            border-radius: 6px;
+            overflow: hidden;
+        }
+
+        .progress-bar {
+            height: 100%;
+            width: 0;
+            background: linear-gradient(90deg, #2563eb, #60a5fa);
+            transition: width 0.1s linear;
+        }
+
+        .progress-text {
+            display: flex;
+            justify-content: space-between;
+            gap: 10px;
+            margin-top: 8px;
+            font-size: 13px;
+            color: #475569;
+            flex-wrap: wrap;
+        }
+
+        .result-list {
+            margin-top: 20px;
+        }
+
+        .result-item {
+            padding: 12px;
+            border-radius: 8px;
+            margin-bottom: 10px;
+            font-size: 13px;
+            overflow-wrap: anywhere;
+        }
+
+        .result-item.ok {
             background: #dcfce7;
             color: #166534;
         }
 
-        .error {
+        .result-item.bad {
             background: #fee2e2;
             color: #991b1b;
         }
 
-        .hash {
-            font-family: Consolas, monospace;
-            font-size: 12px;
-            word-break: break-all;
+        .result-item .name {
+            font-weight: bold;
+            margin-bottom: 4px;
+        }
+
+        .result-item .hash {
             display: block;
-            margin-top: 6px;
-            color: #166534;
+            margin-top: 4px;
+            font-family: Consolas, monospace;
+            font-size: 11px;
+            word-break: break-all;
+        }
+
+        .result-summary {
+            margin-top: 18px;
+            padding: 12px;
+            border-radius: 8px;
+            background: #eff6ff;
+            color: #1e3a8a;
+            font-size: 13px;
         }
     </style>
 </head>
@@ -149,44 +201,174 @@
             </p>
         </div>
 
-        <form action="/upload" method="POST"
+        <form id="upload-form" action="/upload" method="POST"
               enctype="multipart/form-data">
 
             <label for="file">
-                选择需要上传的文件：
+                选择需要上传的文件（可多选）：
             </label>
 
             <input
                 type="file"
                 id="file"
                 name="file"
+                multiple
                 required
             >
 
-            <button type="submit">
+            <button type="submit" id="submit-btn">
                 上传文件
             </button>
 
         </form>
 
-        {% if success %}
-        <div class="message success">
-            {{ success }}
-            <br>
-            <small>服务器保存名称：{{ saved_name }}</small>
-            {% if sha256 %}
-            <small class="hash">SHA-256：{{ sha256 }}</small>
-            {% endif %}
+        <div class="progress-wrap" id="progress-wrap">
+            <div class="progress-track">
+                <div class="progress-bar" id="progress-bar"></div>
+            </div>
+            <div class="progress-text">
+                <span id="progress-percent">0%</span>
+                <span id="progress-speed">—</span>
+                <span id="progress-size">—</span>
+            </div>
         </div>
-        {% endif %}
 
-        {% if error %}
-        <div class="message error">
-            {{ error }}
-        </div>
-        {% endif %}
+        <div class="result-list" id="result-list"></div>
 
     </div>
+
+    <script>
+        const form = document.getElementById('upload-form');
+        const fileInput = document.getElementById('file');
+        const submitBtn = document.getElementById('submit-btn');
+        const progressWrap = document.getElementById('progress-wrap');
+        const progressBar = document.getElementById('progress-bar');
+        const progressPercent = document.getElementById('progress-percent');
+        const progressSpeed = document.getElementById('progress-speed');
+        const progressSize = document.getElementById('progress-size');
+        const resultList = document.getElementById('result-list');
+
+        function humanSize(bytes) {
+            if (bytes < 1024) return bytes + ' B';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+            if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+            return (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        form.addEventListener('submit', function (event) {
+            event.preventDefault();
+
+            if (!fileInput.files.length) {
+                alert('请先选择至少一个文件');
+                return;
+            }
+
+            const formData = new FormData();
+            for (const file of fileInput.files) {
+                formData.append('file', file, file.name);
+            }
+
+            progressWrap.style.display = 'block';
+            progressBar.style.width = '0%';
+            progressPercent.textContent = '0%';
+            progressSpeed.textContent = '—';
+            progressSize.textContent = '—';
+            resultList.innerHTML = '';
+            submitBtn.disabled = true;
+            submitBtn.textContent = '上传中…';
+
+            const startTime = performance.now();
+            let lastLoaded = 0;
+            let lastElapsed = 0;
+
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', '/upload');
+
+            xhr.upload.onprogress = function (e) {
+                if (!e.lengthComputable) return;
+
+                const percent = Math.min(100, (e.loaded / e.total) * 100);
+                const elapsed = (performance.now() - startTime) / 1000;
+                const speed = elapsed > 0 ? (e.loaded / 1024 / 1024) / elapsed : 0;
+
+                lastLoaded = e.loaded;
+                lastElapsed = elapsed;
+
+                progressBar.style.width = percent.toFixed(1) + '%';
+                progressPercent.textContent = percent.toFixed(1) + '%';
+                progressSpeed.textContent = speed.toFixed(2) + ' MB/s';
+                progressSize.textContent = humanSize(e.loaded) + ' / ' + humanSize(e.total);
+            };
+
+            xhr.onload = function () {
+                submitBtn.disabled = false;
+                submitBtn.textContent = '上传文件';
+
+                let data;
+                try {
+                    data = JSON.parse(xhr.responseText);
+                } catch (err) {
+                    resultList.innerHTML = '<div class="result-item bad">响应解析失败</div>';
+                    return;
+                }
+
+                if (!data.ok) {
+                    resultList.innerHTML =
+                        '<div class="result-item bad">' +
+                        escapeHtml(data.error || '上传失败') +
+                        '</div>';
+                    return;
+                }
+
+                progressBar.style.width = '100%';
+                progressPercent.textContent = '100%';
+
+                const netSpeed = lastElapsed > 0
+                    ? (lastLoaded / 1024 / 1024) / lastElapsed
+                    : 0;
+
+                const items = data.files.map(item => {
+                    if (!item.ok) {
+                        return '<div class="result-item bad">' +
+                            '<div class="name">' + escapeHtml(item.original_name) + '</div>' +
+                            '失败：' + escapeHtml(item.error || '未知错误') +
+                            '</div>';
+                    }
+                    return '<div class="result-item ok">' +
+                        '<div class="name">' + escapeHtml(item.original_name) + '</div>' +
+                        '大小：' + escapeHtml(item.size) +
+                        ' ｜ 保存耗时：' + item.elapsed_ms + ' ms' +
+                        ' ｜ 保存速度：' + item.speed_mbps.toFixed(2) + ' MB/s' +
+                        '<span class="hash">SHA-256：' + escapeHtml(item.sha256) + '</span>' +
+                        '</div>';
+                }).join('');
+
+                const summary =
+                    '<div class="result-summary">' +
+                    '本次上传 ' + data.count + ' 个文件，成功 ' + data.ok_count + ' 个，' +
+                    '总大小 ' + escapeHtml(data.total_size) + '，' +
+                    '网络平均速度 ' + netSpeed.toFixed(2) + ' MB/s' +
+                    '</div>';
+
+                resultList.innerHTML = items + summary;
+                fileInput.value = '';
+            };
+
+            xhr.onerror = function () {
+                submitBtn.disabled = false;
+                submitBtn.textContent = '上传文件';
+                resultList.innerHTML = '<div class="result-item bad">网络错误，上传失败</div>';
+            };
+
+            xhr.send(formData);
+        });
+    </script>
 
 </body>
 </html>

@@ -16,7 +16,7 @@
         }
 
         .container {
-            max-width: 1000px;
+            max-width: 1100px;
             margin: auto;
             background: white;
             padding: 30px;
@@ -162,6 +162,7 @@
                         <th>文件名</th>
                         <th>大小</th>
                         <th>上传时间</th>
+                        <th>上传速度</th>
                         <th>SHA-256</th>
                         <th>操作</th>
                     </tr>
@@ -172,6 +173,7 @@
                         <td class="name">{{ f.display_name }}</td>
                         <td>{{ f.size }}</td>
                         <td>{{ f.mtime }}</td>
+                        <td>{{ f.upload_speed_text }}</td>
                         <td class="sha" title="{{ f.sha256 }}">
                             {{ f.sha256_short }}
                         </td>
@@ -189,7 +191,7 @@
                     </tr>
                     {% else %}
                     <tr>
-                        <td colspan="5" class="empty">
+                        <td colspan="6" class="empty">
                             还没有上传文件
                         </td>
                     </tr>

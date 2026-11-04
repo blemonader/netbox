@@ -124,6 +124,7 @@ def list_uploaded_files():
         display_name = path.name.split("_", 1)[-1] if "_" in path.name else path.name
         record = meta.get(path.name, {})
         sha = record.get("sha256", "")
+        speed = record.get("upload_speed_mbps")
 
         items.append({
             "saved_name": path.name,
@@ -133,6 +134,7 @@ def list_uploaded_files():
             "mtime_ts": stat.st_mtime,
             "sha256": sha,
             "sha256_short": f"{sha[:16]}…" if sha else "—",
+            "upload_speed_text": f"{speed:.2f} MB/s" if speed is not None else "—",
         })
 
     items.sort(key=lambda item: item["mtime_ts"], reverse=True)
@@ -151,7 +153,7 @@ def render_index(**kwargs):
     )
 
 
-# ---------- 文件上传 / 列表 / 下载 ----------
+# ---------- 文件上传 / 列表 / 下载 / 校验 ----------
 
 @app.route("/")
 def index():
@@ -160,41 +162,78 @@ def index():
 
 @app.route("/upload", methods=["POST"])
 def upload():
-    if "file" not in request.files:
-        return render_index(error="没有找到上传文件")
+    files = [f for f in request.files.getlist("file") if f and f.filename]
 
-    file = request.files["file"]
+    if not files:
+        return jsonify({"ok": False, "error": "请先选择至少一个文件"}), 400
 
-    if file.filename == "":
-        return render_index(error="请先选择一个文件")
+    results = []
+    total_bytes = 0
+    total_start = time.perf_counter()
 
-    original_name = file.filename.replace("\\", "/").split("/")[-1].strip()
+    for file in files:
+        original_name = file.filename.replace("\\", "/").split("/")[-1].strip()
 
-    if not original_name:
-        return render_index(error="文件名无效")
+        if not original_name:
+            results.append({
+                "ok": False,
+                "original_name": file.filename,
+                "error": "文件名无效",
+            })
+            continue
 
-    suffix = Path(original_name).suffix.lower()
-    stem = secure_filename(Path(original_name).stem) or "file"
-    saved_name = f"{uuid4().hex[:8]}_{stem}{suffix}"
+        suffix = Path(original_name).suffix.lower()
+        stem = secure_filename(Path(original_name).stem) or "file"
+        saved_name = f"{uuid4().hex[:8]}_{stem}{suffix}"
 
-    save_path = UPLOAD_DIR / saved_name
-    digest = save_with_hash(file.stream, save_path)
+        save_path = UPLOAD_DIR / saved_name
 
-    with META_LOCK:
-        meta = load_meta()
-        meta[saved_name] = {
+        start = time.perf_counter()
+        digest = save_with_hash(file.stream, save_path)
+        elapsed = time.perf_counter() - start
+
+        size = save_path.stat().st_size
+        total_bytes += size
+
+        speed_mbps = (size / (1024 * 1024)) / elapsed if elapsed > 0 else 0.0
+
+        with META_LOCK:
+            meta = load_meta()
+            meta[saved_name] = {
+                "original_name": original_name,
+                "sha256": digest,
+                "size": size,
+                "uploaded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "upload_speed_mbps": round(speed_mbps, 2),
+                "upload_elapsed_ms": round(elapsed * 1000, 1),
+            }
+            save_meta(meta)
+
+        results.append({
+            "ok": True,
             "original_name": original_name,
+            "saved_name": saved_name,
+            "size": human_size(size),
+            "size_bytes": size,
             "sha256": digest,
-            "size": save_path.stat().st_size,
-            "uploaded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        save_meta(meta)
+            "sha256_short": f"{digest[:16]}…",
+            "elapsed_ms": round(elapsed * 1000, 1),
+            "speed_mbps": round(speed_mbps, 2),
+        })
 
-    return render_index(
-        success=f"文件上传成功：{original_name}",
-        saved_name=saved_name,
-        sha256=digest,
-    )
+    total_elapsed = time.perf_counter() - total_start
+    total_speed = (total_bytes / (1024 * 1024)) / total_elapsed if total_elapsed > 0 else 0.0
+
+    return jsonify({
+        "ok": True,
+        "files": results,
+        "count": len(results),
+        "ok_count": sum(1 for r in results if r["ok"]),
+        "total_bytes": total_bytes,
+        "total_size": human_size(total_bytes),
+        "total_elapsed_ms": round(total_elapsed * 1000, 1),
+        "total_speed_mbps": round(total_speed, 2),
+    })
 
 
 @app.route("/files")
