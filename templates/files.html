@@ -246,7 +246,7 @@
                         <td class="speed-cell">
                             <span class="speed-text">{{ f.upload_speed_text }}</span>
                             <div class="speed-bar-bg">
-                                <div class="speed-bar" style="width: {{ f.speed_percent }}%;"></div>
+                                <progress class="speed-bar" value="{{ f.speed_percent }}" max="100"></progress>
                             </div>
                         </td>
                         <td class="sha" title="{{ f.sha256 }}">
