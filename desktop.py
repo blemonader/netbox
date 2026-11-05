@@ -7,7 +7,7 @@ from app import app, PORT, discovery_listener
 
 
 def run_flask():
-    app.run(host="127.0.0.1", port=PORT, debug=False, use_reloader=False)
+    app.run(host="0.0.0.0", port=PORT, debug=False, use_reloader=False)
 
 
 def wait_for_flask(timeout=10):
