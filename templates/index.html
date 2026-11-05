@@ -315,7 +315,11 @@
                 try {
                     data = JSON.parse(xhr.responseText);
                 } catch (err) {
-                    resultList.innerHTML = '<div class="result-item bad">响应解析失败</div>';
+                    if (xhr.status !== 200) {
+                        resultList.innerHTML = `<div class="result-item bad">服务器报错 (HTTP ${xhr.status})，请查看终端。</div>`;
+                    } else {
+                        resultList.innerHTML = '<div class="result-item bad">响应解析失败</div>';
+                    }
                     return;
                 }
 

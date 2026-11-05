@@ -74,7 +74,7 @@ app = Flask(
 # ---------- SQLite ----------
 
 def db_connect():
-    conn = sqlite3.connect(DB_FILE, timeout=10)
+    conn = sqlite3.connect(DB_FILE, timeout=10, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -367,86 +367,89 @@ def index():
 
 @app.route("/upload", methods=["POST"])
 def upload():
-    files = [f for f in request.files.getlist("file") if f and f.filename]
+    try:
+        files = [f for f in request.files.getlist("file") if f and f.filename]
+        if not files:
+            return jsonify({"ok": False, "error": "请先选择至少一个文件"}), 400
 
-    if not files:
-        return jsonify({"ok": False, "error": "请先选择至少一个文件"}), 400
+        results = []
+        total_bytes = 0
+        total_start = time.perf_counter()
 
-    results = []
-    total_bytes = 0
-    total_start = time.perf_counter()
+        for file in files:
+            original_name = file.filename.replace("\\", "/").split("/")[-1].strip()
+            if not original_name:
+                results.append({"ok": False, "original_name": file.filename, "error": "文件名无效"})
+                continue
 
-    for file in files:
-        original_name = file.filename.replace("\\", "/").split("/")[-1].strip()
+            suffix = Path(original_name).suffix.lower()
+            stem = secure_filename(Path(original_name).stem) or "file"
+            saved_name = f"{uuid4().hex[:8]}_{stem}{suffix}"
+            save_path = UPLOAD_DIR / saved_name
 
-        if not original_name:
+            # 1. 保存文件
+            start = time.perf_counter()
+            digest = save_with_hash(file.stream, save_path)
+            elapsed = time.perf_counter() - start
+
+            size = save_path.stat().st_size
+            total_bytes += size
+            speed_mbps = (size / (1024 * 1024)) / elapsed if elapsed > 0 else 0.0
+
+            # 2. 写入数据库
+            record_upload(
+                saved_name=saved_name,
+                original_name=original_name,
+                size_bytes=size,
+                sha256=digest,
+                speed_mbps=round(speed_mbps, 2),
+            )
+
+            # 3. 写入 meta.json 备份
+            with META_LOCK:
+                meta = load_meta()
+                meta[saved_name] = {
+                    "original_name": original_name,
+                    "sha256": digest,
+                    "size": size,
+                    "uploaded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "upload_speed_mbps": round(speed_mbps, 2),
+                    "upload_elapsed_ms": round(elapsed * 1000, 1),
+                }
+                save_meta(meta)
+
             results.append({
-                "ok": False,
-                "original_name": file.filename,
-                "error": "文件名无效",
-            })
-            continue
-
-        suffix = Path(original_name).suffix.lower()
-        stem = secure_filename(Path(original_name).stem) or "file"
-        saved_name = f"{uuid4().hex[:8]}_{stem}{suffix}"
-
-        save_path = UPLOAD_DIR / saved_name
-
-        start = time.perf_counter()
-        digest = save_with_hash(file.stream, save_path)
-        elapsed = time.perf_counter() - start
-
-        size = save_path.stat().st_size
-        total_bytes += size
-
-        speed_mbps = (size / (1024 * 1024)) / elapsed if elapsed > 0 else 0.0
-
-        record_upload(
-            saved_name=saved_name,
-            original_name=original_name,
-            size_bytes=size,
-            sha256=digest,
-            speed_mbps=round(speed_mbps, 2),
-        )
-
-        with META_LOCK:
-            meta = load_meta()
-            meta[saved_name] = {
+                "ok": True,
                 "original_name": original_name,
+                "saved_name": saved_name,
+                "size": human_size(size),
+                "size_bytes": size,
                 "sha256": digest,
-                "size": size,
-                "uploaded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "upload_speed_mbps": round(speed_mbps, 2),
-                "upload_elapsed_ms": round(elapsed * 1000, 1),
-            }
-            save_meta(meta)
+                "sha256_short": f"{digest[:16]}…",
+                "elapsed_ms": round(elapsed * 1000, 1),
+                "speed_mbps": round(speed_mbps, 2),
+            })
 
-        results.append({
+        total_elapsed = time.perf_counter() - total_start
+        total_speed = (total_bytes / (1024 * 1024)) / total_elapsed if total_elapsed > 0 else 0.0
+
+        return jsonify({
             "ok": True,
-            "original_name": original_name,
-            "saved_name": saved_name,
-            "size": human_size(size),
-            "size_bytes": size,
-            "sha256": digest,
-            "sha256_short": f"{digest[:16]}…",
-            "elapsed_ms": round(elapsed * 1000, 1),
-            "speed_mbps": round(speed_mbps, 2),
+            "files": results,
+            "count": len(results),
+            "ok_count": sum(1 for r in results if r["ok"]),
+            "total_bytes": total_bytes,
+            "total_size": human_size(total_bytes),
+            "total_elapsed_ms": round(total_elapsed * 1000, 1),
+            "total_speed_mbps": round(total_speed, 2),
         })
 
-    total_elapsed = time.perf_counter() - total_start
-    total_speed = (total_bytes / (1024 * 1024)) / total_elapsed if total_elapsed > 0 else 0.0
-
-    return jsonify({
-        "ok": True,
-        "files": results,
-        "count": len(results),
-        "ok_count": sum(1 for r in results if r["ok"]),
-        "total_bytes": total_bytes,
-        "total_size": human_size(total_bytes),
-        "total_elapsed_ms": round(total_elapsed * 1000, 1),
-        "total_speed_mbps": round(total_speed, 2),
-    })
+    except Exception as e:
+        import traceback
+        # 在终端打印出红色的详细报错堆栈
+        traceback.print_exc()
+        # 将具体错误返回给前端，不再只是“解析失败”
+        return jsonify({"ok": False, "error": f"服务器内部错误: {str(e)}"}), 500
 
 
 @app.route("/files")
