@@ -238,6 +238,8 @@
 
     </div>
 
+    <script src="/static/sha256.min.js"></script>
+    <script src="/static/file-hash.js"></script>
     <script>
         const form = document.getElementById('upload-form');
         const fileInput = document.getElementById('file');
@@ -251,9 +253,9 @@
 
         function humanSize(bytes) {
             if (bytes < 1024) return bytes + ' B';
-            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-            if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
-            return (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KiB';
+            if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MiB';
+            return (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GiB';
         }
 
         function escapeHtml(text) {
@@ -262,7 +264,7 @@
             return div.innerHTML;
         }
 
-        form.addEventListener('submit', function (event) {
+        form.addEventListener('submit', async function (event) {
             event.preventDefault();
 
             if (!fileInput.files.length) {
@@ -270,8 +272,22 @@
                 return;
             }
 
+            const files = Array.from(fileInput.files);
             const formData = new FormData();
-            for (const file of fileInput.files) {
+            const digests = [];
+            submitBtn.disabled = true;
+            fileInput.disabled = true;
+            progressWrap.style.display = 'none';
+            resultList.textContent = '正在本地计算 SHA-256…';
+            for (const file of files) {
+                try {
+                    digests.push(await fileHash(file));
+                } catch {
+                    resultList.textContent = '本地校验失败，尚未上传。请重新选择文件或刷新页面。';
+                    submitBtn.disabled = false;
+                    fileInput.disabled = false;
+                    return;
+                }
                 formData.append('file', file, file.name);
             }
 
@@ -303,14 +319,16 @@
 
                 progressBar.style.width = percent.toFixed(1) + '%';
                 progressPercent.textContent = percent.toFixed(1) + '%';
-                progressSpeed.textContent = speed.toFixed(2) + ' MB/s';
+                progressSpeed.textContent = speed.toFixed(2) + ' MiB/s';
                 progressSize.textContent = humanSize(e.loaded) + ' / ' + humanSize(e.total);
             };
 
             xhr.onload = function () {
                 submitBtn.disabled = false;
+                fileInput.disabled = false;
                 submitBtn.textContent = '上传文件';
 
+                const duration = (performance.now() - startTime) / 1000;
                 let data;
                 try {
                     data = JSON.parse(xhr.responseText);
@@ -338,27 +356,31 @@
                     ? (lastLoaded / 1024 / 1024) / lastElapsed
                     : 0;
 
-                const items = data.files.map(item => {
+                const items = data.files.map((item, index) => {
                     if (!item.ok) {
                         return '<div class="result-item bad">' +
                             '<div class="name">' + escapeHtml(item.original_name) + '</div>' +
                             '失败：' + escapeHtml(item.error || '未知错误') +
                             '</div>';
                     }
-                    return '<div class="result-item ok">' +
+                    const match = digests[index] === item.sha256;
+                    return '<div class="result-item ' + (match ? 'ok' : 'bad') + '">' +
+                        (match ? '源文件与服务器摘要一致' : '摘要不一致！请重新传输') +
                         '<div class="name">' + escapeHtml(item.original_name) + '</div>' +
                         '大小：' + escapeHtml(item.size) +
                         ' ｜ 保存耗时：' + item.elapsed_ms + ' ms' +
-                        ' ｜ 保存速度：' + item.speed_mbps.toFixed(2) + ' MB/s' +
-                        '<span class="hash">SHA-256：' + escapeHtml(item.sha256) + '</span>' +
+                        ' ｜ 保存速度：' + item.speed_mbps.toFixed(2) + ' MiB/s' +
+                        '<span class="hash">源文件 SHA-256：' + digests[index] + '</span>' +
+                        '<span class="hash">服务器 SHA-256：' + escapeHtml(item.sha256) + '</span>' +
                         '</div>';
                 }).join('');
 
                 const summary =
                     '<div class="result-summary">' +
-                    '本次上传 ' + data.count + ' 个文件，成功 ' + data.ok_count + ' 个，' +
+                    '本次上传 ' + data.count + ' 个文件，已保存 ' + data.ok_count + ' 个，' +
                     '总大小 ' + escapeHtml(data.total_size) + '，' +
-                    '网络平均速度 ' + netSpeed.toFixed(2) + ' MB/s' +
+                    '请求总耗时 ' + duration.toFixed(3) + ' s，' +
+                    '请求体平均发送速度 ' + (lastElapsed > 0 ? netSpeed.toFixed(2) + ' MiB/s' : '未采样') +
                     '</div>';
 
                 resultList.innerHTML = items + summary;
@@ -367,6 +389,7 @@
 
             xhr.onerror = function () {
                 submitBtn.disabled = false;
+                fileInput.disabled = false;
                 submitBtn.textContent = '上传文件';
                 resultList.innerHTML = '<div class="result-item bad">网络错误，上传失败</div>';
             };

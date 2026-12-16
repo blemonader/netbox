@@ -68,6 +68,7 @@ DISCOVERY_REPLY = "NETBOX_REPLY_V1"
 app = Flask(
     __name__,
     template_folder=resource_path("templates"),
+    static_folder=resource_path("static"),
 )
 
 
@@ -157,10 +158,11 @@ def load_upload_records_map():
     records = {}
     with closing(db_connect()) as conn:
         rows = conn.execute(
-            "SELECT saved_name, sha256, upload_speed_mbps FROM uploads"
+            "SELECT saved_name, original_name, sha256, upload_speed_mbps FROM uploads"
         ).fetchall()
     for row in rows:
         records[row["saved_name"]] = {
+            "original_name": row["original_name"],
             "sha256": row["sha256"],
             "upload_speed_mbps": row["upload_speed_mbps"],
         }
@@ -188,7 +190,7 @@ def load_upload_history(limit=50):
             "original_name": row["original_name"],
             "size": human_size(row["size_bytes"]),
             "sha256_short": f"{row['sha256'][:16]}…",
-            "speed_text": f"{speed:.2f} MB/s" if speed is not None else "—",
+            "speed_text": f"{speed:.2f} MiB/s" if speed is not None else "—",
             "uploaded_at": row["uploaded_at"],
         })
     return items
@@ -260,11 +262,11 @@ def make_qr_svg(text):
 
 def human_size(num_bytes):
     size = float(num_bytes)
-    for unit in ("B", "KB", "MB", "GB"):
+    for unit in ("B", "KiB", "MiB", "GiB"):
         if size < 1024:
             return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
         size /= 1024
-    return f"{size:.1f} TB"
+    return f"{size:.1f} TiB"
 
 
 def load_meta():
@@ -324,7 +326,7 @@ def list_uploaded_files():
 
         items.append({
             "saved_name": path.name,
-            "display_name": display_name,
+            "display_name": record.get("original_name") or display_name,
             "size": human_size(stat.st_size),
             "size_bytes": stat.st_size,
             "mtime": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
@@ -332,7 +334,7 @@ def list_uploaded_files():
             "sha256": sha,
             "sha256_short": f"{sha[:16]}…" if sha else "—",
             "upload_speed_mbps": speed,
-            "upload_speed_text": f"{speed:.2f} MB/s" if speed is not None else "—",
+            "upload_speed_text": f"{speed:.2f} MiB/s" if speed is not None else "—",
         })
 
     items.sort(key=lambda item: item["mtime_ts"], reverse=True)
@@ -448,8 +450,7 @@ def upload():
         import traceback
         # 在终端打印出红色的详细报错堆栈
         traceback.print_exc()
-        # 将具体错误返回给前端，不再只是“解析失败”
-        return jsonify({"ok": False, "error": f"服务器内部错误: {str(e)}"}), 500
+        return jsonify({"ok": False, "error": "保存失败，请检查可用空间与目录写入权限"}), 500
 
 
 @app.route("/files")
@@ -459,8 +460,8 @@ def files():
     summary = {
         "count": len(items),
         "total_size": human_size(sum(i["size_bytes"] for i in items)),
-        "avg_speed": f"{sum(speeds)/len(speeds):.2f} MB/s" if speeds else "—",
-        "max_speed": f"{max(speeds):.2f} MB/s" if speeds else "—",
+        "avg_speed": f"{sum(speeds)/len(speeds):.2f} MiB/s" if speeds else "—",
+        "max_speed": f"{max(speeds):.2f} MiB/s" if speeds else "—",
     }
     return render_template("files.html", files=items, summary=summary)
 
@@ -475,10 +476,15 @@ def download(name):
     except ValueError:
         abort(404)
 
-    if not target.is_file():
+    if target.parent != root or name.startswith(".") or not target.is_file():
         abort(404)
 
-    return send_from_directory(root, target.name, as_attachment=True)
+    with closing(db_connect()) as conn:
+        row = conn.execute(
+            "SELECT original_name FROM uploads WHERE saved_name = ?", (name,)
+        ).fetchone()
+    return send_from_directory(root, name, as_attachment=True,
+                               download_name=row["original_name"] if row else name)
 
 
 @app.route("/api/verify/<path:name>")
@@ -491,7 +497,7 @@ def api_verify(name):
     except ValueError:
         return jsonify({"ok": False, "error": "非法路径"}), 400
 
-    if not target.is_file():
+    if target.parent != root or name.startswith(".") or not target.is_file():
         return jsonify({"ok": False, "error": "文件不存在"}), 404
 
     current = sha256_of_file(target)
@@ -641,7 +647,8 @@ def diagnose_latency(host, port, attempts=3, timeout=2):
             "action": "latency",
             "success": False,
             "samples": samples,
-            "message": f"无法连接 {host}:{port}，延迟测试失败",
+            "loss_percent": 100.0,
+            "message": f"无法连接 {host}:{port}，TCP 连接耗时测试失败",
         }
 
     return {
@@ -653,7 +660,7 @@ def diagnose_latency(host, port, attempts=3, timeout=2):
         "max_ms": max(valid),
         "avg_ms": round(sum(valid) / len(valid), 2),
         "loss_percent": round((attempts - len(valid)) / attempts * 100, 1),
-        "message": f"TCP {host}:{port} 延迟测试完成",
+        "message": f"TCP {host}:{port} TCP 连接耗时测试完成",
     }
 
 

@@ -217,11 +217,11 @@
                 <div class="stat-value">{{ summary.total_size }}</div>
             </div>
             <div class="stat-card">
-                <div class="stat-label">平均上传速度</div>
+                <div class="stat-label">平均保存速度</div>
                 <div class="stat-value">{{ summary.avg_speed }}</div>
             </div>
             <div class="stat-card">
-                <div class="stat-label">最高上传速度</div>
+                <div class="stat-label">最高保存速度</div>
                 <div class="stat-value">{{ summary.max_speed }}</div>
             </div>
         </div>
@@ -232,8 +232,8 @@
                     <tr>
                         <th>文件名</th>
                         <th>大小</th>
-                        <th>上传时间</th>
-                        <th>上传速度</th>
+                        <th>修改时间</th>
+                        <th>保存速度</th>
                         <th>SHA-256</th>
                         <th>操作</th>
                     </tr>
@@ -259,10 +259,18 @@
                                 下载
                             </a>
                             <button class="btn secondary"
-                                    onclick="verifyFile('{{ f.saved_name }}', this)">
-                                校验
+                                    data-name="{{ f.saved_name }}" onclick="verifyFile(this.dataset.name, this)">
+                                校验服务器文件
                             </button>
                             <span class="verify-result"></span>
+                            {% if f.sha256 %}
+                            <label class="btn secondary">
+                                比对本地文件
+                                <input type="file" hidden data-hash="{{ f.sha256 }}"
+                                       onchange="compareLocal(this)">
+                            </label>
+                            <output style="display:block;overflow-wrap:anywhere;white-space:pre-wrap"></output>
+                            {% endif %}
                         </td>
                     </tr>
                     {% else %}
@@ -278,7 +286,29 @@
 
     </div>
 
+    <script src="/static/sha256.min.js"></script>
+    <script src="/static/file-hash.js"></script>
     <script>
+        // 文件只在浏览器中读取，不会再次上传。
+        async function compareLocal(input) {
+            const file = input.files[0];
+            if (!file) return;
+            const output = input.parentElement.nextElementSibling;
+            input.disabled = true;
+            output.textContent = '计算中…';
+            try {
+                const digest = await fileHash(file);
+                const result = digest === input.dataset.hash ? '一致' : '不一致';
+                output.textContent = file.name + ' 与上传记录' + result +
+                    '\n本地：' + digest + '\n记录：' + input.dataset.hash;
+            } catch {
+                output.textContent = '读取失败，请重新选择文件';
+            } finally {
+                input.value = '';
+                input.disabled = false;
+            }
+        }
+
         async function verifyFile(name, btn) {
             const cell = btn.parentElement.querySelector('.verify-result');
             btn.disabled = true;

@@ -4,3 +4,6 @@ uploads/
 build/
 dist/
 *.spec
+!NetBox.spec
+__pycache__/
+.venv/
